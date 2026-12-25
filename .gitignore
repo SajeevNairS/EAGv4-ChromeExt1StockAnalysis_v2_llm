@@ -8,3 +8,6 @@ desktop.ini
 
 # Generated demo voiceover intermediates (regenerate with demo/generate_voiceover.py)
 demo/audio/
+
+# Local eval config: copy eval/config.example.json to eval/config.json
+eval/config.json
