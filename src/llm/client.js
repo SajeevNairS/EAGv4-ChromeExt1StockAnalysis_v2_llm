@@ -29,7 +29,10 @@ export async function streamChat({ messages, settings, onDelta, onDone, onError,
     response = await doFetch(baseUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, messages, temperature, stream: true }),
+      // stream_options asks OpenAI-compatible servers (vLLM, Ollama) to send a
+      // trailing usage chunk; without it they stream text only and the token
+      // counts in the report never populate.
+      body: JSON.stringify({ model, messages, temperature, stream: true, stream_options: { include_usage: true } }),
       signal,
     });
   } catch (err) {

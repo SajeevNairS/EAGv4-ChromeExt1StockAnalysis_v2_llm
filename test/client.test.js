@@ -40,6 +40,7 @@ test("streams deltas and reports the full text on [DONE]", async () => {
       const body = JSON.parse(options.body);
       assert.equal(body.model, "llama3.1:8b");
       assert.equal(body.stream, true);
+      assert.deepEqual(body.stream_options, { include_usage: true });
       assert.equal(body.temperature, 0);
       return sseResponse([frame("Hel"), frame("lo"), "data: [DONE]\n"]);
     },
