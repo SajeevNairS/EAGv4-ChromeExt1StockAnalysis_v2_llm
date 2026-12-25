@@ -19,6 +19,10 @@ import { loadPortfolio, savePortfolio } from "../sources/portfolio-store.js";
 import { loadWatchlist, saveWatchlist } from "../sources/watchlist-store.js";
 import { fetchMovers } from "../sources/movers-source.js";
 import { mapBatched } from "../lib/batch.js";
+import { buildFactSheet, factSheetPaths } from "../lib/fact-sheet.js";
+import { generateReport } from "../llm/generate-report.js";
+import { makeStreamingTransport } from "../llm/client.js";
+import { getReport, setReport } from "../sources/report-cache.js";
 
 // Price quotes load in batches of this many concurrent calls, matched to
 // the shared price gate in price-source.js (max 3 network loads at once,
@@ -228,7 +232,7 @@ async function loadTicker(rawTicker) {
   setAnalysisVisible(true);
   showBanner("");
   $("loadBtn").disabled = true; $("loadBtn").textContent = "Loading…";
-  const panels = ["fundamentals", "returns", "valuation", "peers"];
+  const panels = ["fundamentals", "returns", "valuation", "peers", "report"];
   for (const p of panels) $(`panel-${p}`).innerHTML = `<div class="skeleton"><span class="spinner"></span>Fetching ${p} data for ${escapeHtml(ticker)}…</div>`;
   try {
     const company = await resolveCompany(ticker);
@@ -535,6 +539,218 @@ function runValuation() {
     </div>`;
 }
 
+
+// ---------- Report tab (local LLM over the deterministic fact sheet) ----------
+// The report is generated from exactly the same computed state as the other
+// tabs, via buildFactSheet. Numbers are never invented: generateReport
+// validates the reply against the sheet and retries exactly once.
+let reportAbort = null;
+let reportRequestToken = 0;
+
+function defaultDcfInputs() {
+  if (!state.computed) return null;
+  const M = state.computed.metrics;
+  const fcfB = M.free_cash_flow?.available ? M.free_cash_flow.value / 1e9 : 10;
+  const sharesB = M.shares_latest?.available ? M.shares_latest.value / 1e9 : 10;
+  const debtB = M.net_debt?.available ? M.net_debt.value / 1e9 : 0;
+  const growth = M.revenue_growth_yoy?.available ? M.revenue_growth_yoy.value : 8;
+  return {
+    fcfBase: fcfB * 1e9, shares: sharesB * 1e9, netDebt: debtB * 1e9,
+    growthYears1to5: growth / 100, growthYears6to10: Math.max(0, growth - 4) / 100,
+    terminalGrowth: 0.03, discountRate: 0.10,
+  };
+}
+
+function reportDcf() {
+  const base = defaultDcfInputs();
+  if (!base) return null;
+  const price = lastCloseChange()?.last ?? null;
+  const pick = (name) => {
+    const result = runDCF(scenarioInputs(base, name));
+    if (!result.ok) return null;
+    const mos = marginOfSafety(result.fairValue, price);
+    return { fairValue: result.fairValue, marginOfSafetyPct: mos.available ? mos.pct : null };
+  };
+  const main = pick("base");
+  if (!main) return null;
+  return { ...main, price, scenarios: { bear: pick("bear"), base: main, bull: pick("bull") } };
+}
+
+function reportReturns() {
+  if (!state.candles?.length) return null;
+  const sorted = [...state.candles].sort((a, b) => (a.date < b.date ? -1 : 1));
+  const tail = sorted.slice(-757);
+  let threeYearCagrPct = null;
+  if (tail.length >= 2 && tail[0].close > 0) {
+    const years = (Date.parse(tail[tail.length - 1].date) - Date.parse(tail[0].date)) / (365.25 * 86400000);
+    if (Number.isFinite(years) && years > 0) threeYearCagrPct = (Math.pow(tail[tail.length - 1].close / tail[0].close, 1 / years) - 1) * 100;
+  }
+  const avgs = monthAverages(monthlyMatrix(state.candles));
+  const extreme = (best) => {
+    const m = best ? avgs.reduce((a, b) => (b.meanPct > a.meanPct ? b : a), avgs[0]) : avgs.reduce((a, b) => (b.meanPct < a.meanPct ? b : a), avgs[0]);
+    return m ? { month: monthName(m.month), meanPct: m.meanPct } : null;
+  };
+  return {
+    oneYearPct: priceReturn(state.candles, 252),
+    threeYearCagrPct,
+    bestMonth: avgs.length ? extreme(true) : null,
+    worstMonth: avgs.length ? extreme(false) : null,
+  };
+}
+
+function buildReportFactSheet() {
+  if (!state.computed) return null;
+  return buildFactSheet({
+    ticker: state.ticker,
+    name: state.company?.name ?? state.ticker,
+    fiscalYear: state.computed.latestFy ?? null,
+    metrics: state.computed.metrics,
+    health: state.health,
+    dcf: reportDcf(),
+    technicals: state.momentum ? {
+      rsi: state.momentum.rsi?.available ? state.momentum.rsi.value : null,
+      aboveMa50: state.momentum.ma50?.available ? state.momentum.ma50.above : null,
+      aboveMa200: state.momentum.ma200?.available ? state.momentum.ma200.above : null,
+      rangePositionPct: state.momentum.range?.available ? state.momentum.range.positionPct : null,
+    } : null,
+    returns: reportReturns(),
+  });
+}
+
+const VERDICT_LABELS = { strong_buy: "Strong buy", buy: "Buy", hold: "Hold", sell: "Sell" };
+
+function reportHtml(report, factSheet, { cached = false, model = "" } = {}) {
+  const paths = factSheetPaths(factSheet);
+  const unitFor = (metric) => {
+    const key = String(metric ?? "").startsWith("metrics.") ? String(metric).split(".")[1] : null;
+    return key ? factSheet.metrics?.[key]?.unit ?? "" : "";
+  };
+  const fmtValue = (metric, value) => {
+    if (!Number.isFinite(value)) return "—";
+    const unit = unitFor(metric);
+    if (unit === "pct") return formatPct(value);
+    if (unit === "usd") return formatMoney(value);
+    return formatNumber(value, 2);
+  };
+  const sections = [
+    ["Summary", report.summary], ["Fundamentals", report.fundamentals],
+    ["Valuation", report.valuation], ["Technical position", report.technical_position],
+    ["Risks", report.risks], ["What would change the view", report.what_would_change_view],
+  ];
+  const citations = Array.isArray(report.citations) ? report.citations : [];
+  return `<div class="card panel-card">
+      <div class="report-head">
+        <h3 style="margin:0">Research report <span>${escapeHtml(state.ticker ?? "")}</span></h3>
+        <span class="report-verdict ${escapeHtml(report.verdict)}">${escapeHtml(VERDICT_LABELS[report.verdict] ?? report.verdict)}</span>
+      </div>
+      <p class="report-meta">Confidence ${formatPct(report.confidence * 100)} · generated by ${escapeHtml(model || "local model")}${cached ? " · cached (same fact-sheet fingerprint)" : ""} · fingerprint ${escapeHtml(factSheet.fingerprint)}</p>
+      <div class="report-actions"><button class="btn primary" type="button" data-report-action="regenerate">↻ Regenerate</button></div>
+    </div>
+    ${sections.map(([label, text]) => `<div class="card panel-card" style="margin-top:1rem"><h3>${escapeHtml(label)}</h3><p class="report-section">${escapeHtml(text)}</p></div>`).join("")}
+    <div class="card panel-card" style="margin-top:1rem"><h3>Key evidence</h3>
+      <ul>${(Array.isArray(report.key_evidence) ? report.key_evidence : []).map((e) => `<li>${escapeHtml(e)}</li>`).join("") || `<li class="muted">None listed.</li>`}</ul></div>
+    <div class="card panel-card" style="margin-top:1rem"><h3>Citations <span>checked against the fact sheet</span></h3>
+      <table><thead><tr><th>Metric</th><th>Report value</th><th>Fact sheet</th><th>Match</th></tr></thead><tbody>
+      ${citations.map((c) => {
+        const sheetValue = paths.get(c.metric);
+        const ok = sheetValue !== undefined && Math.abs(c.value - sheetValue) <= Math.max(0.005 * Math.abs(sheetValue), 1e-9);
+        return `<tr><td><code>${escapeHtml(c.metric)}</code></td><td>${fmtValue(c.metric, c.value)}</td><td>${sheetValue === undefined ? "—" : fmtValue(c.metric, sheetValue)}</td><td class="${ok ? "pass" : "fail"}">${ok ? "✓ within 0.5%" : "✗"}</td></tr>`;
+      }).join("") || `<tr><td colspan="4" class="muted">No citations.</td></tr>`}
+      </tbody></table></div>
+    <p class="muted" style="margin-top:1rem">Generated locally; every number was validated against the deterministic fact sheet before display. For education only — not investment advice.</p>`;
+}
+
+function bindReportPanel(panel, factSheet) {
+  panel.querySelectorAll("[data-report-action='regenerate']").forEach((btn) => {
+    btn.addEventListener("click", () => generateReportForTicker(factSheet));
+  });
+}
+
+async function renderReport() {
+  const panel = $("panel-report");
+  if (!panel) return;
+  if (!state.ticker) {
+    panel.innerHTML = `<div class="card panel-card"><h3>Report</h3><p class="muted">Load a ticker to generate a research report.</p></div>`;
+    return;
+  }
+  const factSheet = buildReportFactSheet();
+  if (!factSheet) {
+    panel.innerHTML = `<div class="card panel-card"><h3>Research report</h3><p class="muted">A report needs SEC fundamentals and prices for ${escapeHtml(state.ticker)}. Price-only tickers (ETFs with no CIK) have no fact sheet to generate from.</p></div>`;
+    return;
+  }
+  panel.innerHTML = `<div class="card panel-card"><h3>Research report <span>${escapeHtml(state.ticker)}</span></h3>
+    <p class="muted">Checking the 14-day cache for fact-sheet fingerprint <code>${escapeHtml(factSheet.fingerprint)}</code>…</p></div>`;
+  const cached = await getReport(state.ticker, factSheet.fingerprint);
+  if (!state.ticker || buildReportFactSheet()?.fingerprint !== factSheet.fingerprint) return; // a newer load superseded this one
+  if (cached) {
+    panel.innerHTML = reportHtml(cached, factSheet, { cached: true });
+    bindReportPanel(panel, factSheet);
+    return;
+  }
+  panel.innerHTML = `<div class="card panel-card"><h3>Research report <span>${escapeHtml(state.ticker)}</span></h3>
+    <p class="muted">No cached report for this fact sheet. Generate one with your local model — every number is validated against the fact sheet, and a fabricated number triggers exactly one retry.</p>
+    <div class="report-actions"><button class="btn primary" type="button" data-report-action="generate">Generate report</button></div></div>`;
+  panel.querySelector("[data-report-action='generate']")?.addEventListener("click", () => generateReportForTicker(factSheet));
+}
+
+function showGenerateAgain(panel, factSheet, messageHtml) {
+  panel.innerHTML = `<div class="card panel-card"><h3>Research report</h3>${messageHtml}
+    <div class="report-actions"><button class="btn primary" type="button" data-report-action="generate">Generate report</button></div></div>`;
+  panel.querySelector("[data-report-action='generate']")?.addEventListener("click", () => generateReportForTicker(factSheet));
+}
+
+async function generateReportForTicker(factSheet) {
+  const panel = $("panel-report");
+  const settings = await getSettings();
+  if (!settings.model) {
+    panel.innerHTML = `<div class="card panel-card"><h3>Research report</h3>
+      <p class="warning">No local model is configured. Open <b>Settings</b>, set a model name (and endpoint if it is not the Ollama default) and make sure the server is running.</p>
+      <div class="report-actions"><button class="btn" type="button" id="reportOpenSettings">Open Settings</button></div></div>`;
+    $("reportOpenSettings")?.addEventListener("click", () => {
+      if (typeof chrome !== "undefined" && chrome?.runtime?.openOptionsPage) chrome.runtime.openOptionsPage();
+      else window.open("options.html", "_blank");
+    });
+    return;
+  }
+  const token = ++reportRequestToken;
+  reportAbort?.abort();
+  reportAbort = new AbortController();
+  panel.innerHTML = `<div class="card panel-card"><h3>Research report <span>${escapeHtml(state.ticker)}</span></h3>
+    <p class="report-meta" id="reportStatus">Contacting ${escapeHtml(settings.model)} at ${escapeHtml(settings.baseUrl)}…</p>
+    <pre class="report-stream" id="reportStream" aria-live="polite"></pre>
+    <div class="report-actions"><button class="btn" type="button" id="reportCancel">Cancel</button></div></div>`;
+  $("reportCancel")?.addEventListener("click", () => reportAbort?.abort());
+  let buffer = "";
+  const transport = makeStreamingTransport({ settings });
+  const result = await generateReport({
+    factSheet,
+    transport,
+    signal: reportAbort.signal,
+    onAttempt: (n) => { const el = $("reportStatus"); if (el) el.textContent = `Attempt ${n} — streaming…`; },
+    onRetry: (errors) => { const el = $("reportStatus"); if (el) el.textContent = `First reply failed validation (${errors.length} issue${errors.length === 1 ? "" : "s"}); retrying once with the errors…`; },
+    onDelta: (delta) => {
+      buffer += delta;
+      const el = $("reportStream");
+      if (el) { el.textContent = buffer; el.scrollTop = el.scrollHeight; }
+    },
+  });
+  if (token !== reportRequestToken) return; // superseded by a newer generation
+  if (reportAbort?.signal.aborted) {
+    showGenerateAgain(panel, factSheet, `<p class="muted">Generation cancelled.</p>`);
+    return;
+  }
+  if (!result.ok) {
+    panel.innerHTML = `<div class="card panel-card"><h3>Research report</h3>
+      <p class="warning">The model did not produce a valid report after ${result.attempts} attempt${result.attempts === 1 ? "" : "s"}. Nothing was shown or cached.</p>
+      <div class="report-errors"><strong>Validation errors</strong><ul>${(result.errors ?? []).map((e) => `<li>${escapeHtml(e)}</li>`).join("")}</ul></div>
+      <div class="report-actions"><button class="btn primary" type="button" data-report-action="generate">Try again</button></div></div>`;
+    panel.querySelector("[data-report-action='generate']")?.addEventListener("click", () => generateReportForTicker(factSheet));
+    return;
+  }
+  await setReport(state.ticker, factSheet.fingerprint, result.report);
+  panel.innerHTML = reportHtml(result.report, factSheet, { model: settings.model });
+  bindReportPanel(panel, factSheet);
+}
 
 // ---------- Peers tab ----------
 async function loadPeerSets() {
@@ -893,9 +1109,10 @@ function setTab(name) {
     btn.setAttribute("aria-selected", String(active));
   });
   // Portfolio is not a tab: it lives below the layout and is always visible.
-  for (const p of ["fundamentals", "returns", "valuation", "peers"]) {
+  for (const p of ["fundamentals", "returns", "valuation", "peers", "report"]) {
     $(`panel-${p}`).classList.toggle("hidden", p !== name);
   }
+  if (name === "report" && state.ticker) renderReport();
   if (name === "peers" && state.ticker) renderPeers();
   if (name === "valuation" && state.ticker && !$("dcfOutput")) prefillValuation();
 }
@@ -927,6 +1144,7 @@ async function init() {
   $("panel-returns").innerHTML = `<div class="skeleton">Load a ticker to see yearly and monthly returns.</div>`;
   $("panel-valuation").innerHTML = `<div class="skeleton">Load a ticker to run the adjustable DCF.</div>`;
   $("panel-peers").innerHTML = `<div class="skeleton">Load a ticker to compare curated peers.</div>`;
+  $("panel-report").innerHTML = `<div class="skeleton">Load a ticker to generate a validated local-LLM research report.</div>`;
   refreshPortfolio();
   const fromUrl = new URLSearchParams(window.location.search).get("ticker");
   if (fromUrl) { $("tickerInput").value = fromUrl; loadTicker(fromUrl); }

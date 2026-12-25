@@ -1,5 +1,7 @@
-// src/background/service-worker.js — preflight probes only.
-// No content script, no activeTab: this extension never touches web pages.
+// src/background/service-worker.js — preflight probes, plus on-demand
+// article extraction from the active tab (chrome.scripting, no persistent
+// content script) when the user clicks "Scan this article" in the popup.
+import { extractPageText } from "../ui/extract-article.js";
 const HEADERS = { "User-Agent": "EquityLens/0.1 (educational project)" };
 
 async function probe(name, url, check) {
@@ -40,6 +42,23 @@ export async function runPreflight() {
   return summary;
 }
 
+// One-shot extraction from the active tab. Returns { ok, title, url, text }
+// or a typed failure; never throws into the message channel.
+async function extractActiveTab() {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id) return { ok: false, error: "No active tab." };
+    if (tab.url && /^(chrome|chrome-extension|about|edge|file):/.test(tab.url)) {
+      return { ok: false, error: "This page type cannot be scanned. Open a news article in a normal tab and try again." };
+    }
+    const [{ result }] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: extractPageText });
+    if (!result?.text) return { ok: false, error: "No readable text was found on this page." };
+    return { ok: true, title: result.title ?? tab.title ?? "", url: result.url ?? tab.url ?? "", text: result.text };
+  } catch (err) {
+    return { ok: false, error: err?.message ?? String(err) };
+  }
+}
+
 if (typeof chrome !== "undefined") {
   chrome.runtime.onInstalled.addListener(() => {
     runPreflight();
@@ -47,6 +66,10 @@ if (typeof chrome !== "undefined") {
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type === "preflight") {
       runPreflight().then(sendResponse).catch((err) => sendResponse({ type: "preflight-result", error: err?.message ?? String(err) }));
+      return true; // async response
+    }
+    if (message?.type === "extract-active-tab") {
+      extractActiveTab().then(sendResponse).catch((err) => sendResponse({ ok: false, error: err?.message ?? String(err) }));
       return true; // async response
     }
     return false;

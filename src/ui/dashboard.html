@@ -66,6 +66,7 @@
   <button role="tab" data-tab="returns" aria-selected="false">Returns</button>
   <button role="tab" data-tab="valuation" aria-selected="false">Valuation</button>
   <button role="tab" data-tab="peers" aria-selected="false">Peers</button>
+  <button role="tab" data-tab="report" aria-selected="false">Report</button>
 </nav>
 
 <div class="layout">
@@ -74,6 +75,7 @@
       <section id="panel-returns" class="panel hidden"></section>
       <section id="panel-valuation" class="panel hidden"></section>
       <section id="panel-peers" class="panel hidden"></section>
+      <section id="panel-report" class="panel hidden"></section>
     </main>
 
     <!-- Always visible under the tabs: your holdings track independently of the selected ticker. -->
@@ -128,7 +130,7 @@
 </section>
 
 <footer>
-  <p>Sources: <a href="https://www.sec.gov/files/company_tickers.json" target="_blank" rel="noopener">SEC company tickers</a> · <a href="https://data.sec.gov" target="_blank" rel="noopener">SEC XBRL</a> · <a href="https://stooq.com" target="_blank" rel="noopener">Stooq</a>. Peer sets are curated by hand, not discovered. This tier contains no AI and no content script.</p>
+  <p>Sources: <a href="https://www.sec.gov/files/company_tickers.json" target="_blank" rel="noopener">SEC company tickers</a> · <a href="https://data.sec.gov" target="_blank" rel="noopener">SEC XBRL</a> · <a href="https://stooq.com" target="_blank" rel="noopener">Stooq</a>. Peer sets are curated by hand, not discovered. The Report tab uses a local model (Ollama / LM Studio) and every number in it must trace to the deterministic fact sheet.</p>
   <p class="muted">For education only — not investment advice. Data is cached locally (prices 6h, SEC 12–24h) and can be cleared in Settings.</p>
 </footer>
 </div>

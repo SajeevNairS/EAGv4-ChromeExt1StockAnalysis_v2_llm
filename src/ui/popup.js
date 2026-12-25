@@ -13,6 +13,26 @@ $("searchForm").addEventListener("submit", (event) => {
   openDashboard($("ticker").value.trim().toUpperCase());
 });
 document.querySelectorAll("[data-quick]").forEach((btn) => btn.addEventListener("click", () => openDashboard(btn.dataset.quick)));
+$("scanArticle").addEventListener("click", async () => {
+  const status = $("scanStatus");
+  const btn = $("scanArticle");
+  btn.disabled = true;
+  status.textContent = "Extracting article from the active tab…";
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "extract-active-tab" });
+    if (!result?.ok) {
+      status.textContent = result?.error ?? "Could not extract this page.";
+      return;
+    }
+    await chrome.storage.local.set({ "el:pendingScan": { title: result.title, url: result.url, text: result.text, at: Date.now() } });
+    chrome.tabs.create({ url: chrome.runtime.getURL("src/ui/scan.html") });
+    window.close();
+  } catch (err) {
+    status.textContent = err?.message ?? "Could not extract this page.";
+  } finally {
+    btn.disabled = false;
+  }
+});
 $("openDashboard").addEventListener("click", () => openDashboard());
 $("openSettings").addEventListener("click", () => chrome.runtime.openOptionsPage());
 (async () => {

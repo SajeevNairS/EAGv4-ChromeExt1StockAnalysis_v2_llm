@@ -3,32 +3,17 @@
 import { buildAnnualSeries, annualEntries } from "../lib/series.js";
 import { METRIC_TAGS } from "./fundamentals.js";
 
-const SETTINGS_KEY = "el:settings";
-
-function syncStorage(deps) {
-  if (deps?.storage) return deps.storage;
-  if (typeof chrome !== "undefined" && chrome?.storage?.sync) return chrome.storage.sync;
-  return null;
-}
-
-export async function getSettings(deps = {}) {
-  const storage = syncStorage(deps);
-  if (!storage) return { benchmark: "SPY", demoMode: false };
-  try {
-    const result = await storage.get(SETTINGS_KEY);
-    const saved = result?.[SETTINGS_KEY] ?? {};
-    return { benchmark: typeof saved.benchmark === "string" && saved.benchmark ? saved.benchmark.toUpperCase() : "SPY", demoMode: Boolean(saved.demoMode) };
-  } catch { return { benchmark: "SPY", demoMode: false }; }
-}
-
-export async function saveSettings(settings, deps = {}) {
-  const storage = syncStorage(deps);
-  if (!storage) return false;
-  try {
-    await storage.set({ [SETTINGS_KEY]: { benchmark: String(settings.benchmark ?? "SPY").toUpperCase(), demoMode: Boolean(settings.demoMode) } });
-    return true;
-  } catch { return false; }
-}
+// Settings live in src/sources/settings.js (benchmark, demo mode, and
+// the local-model fields). Re-exported here so existing imports keep
+// working; new code should import from settings.js directly.
+export {
+  SETTINGS_KEY,
+  DEFAULT_SETTINGS,
+  getSettings,
+  saveSettings,
+  getModelConfig,
+  isModelConfigured,
+} from "./settings.js";
 
 export async function isDemoMode(deps = {}) {
   return (await getSettings(deps)).demoMode;

@@ -11,6 +11,7 @@ body{margin:0;font-family:var(--font);background:var(--bg);color:var(--ink);line
 h1{margin:0;font-size:1.35rem;letter-spacing:-.02em} h2{margin:0 0 .35rem;font-size:1.45rem;letter-spacing:-.02em}
 h3{margin:0 0 .6rem;font-size:1.05rem} p{margin:.25rem 0}
 .muted{color:var(--muted)} .hidden{display:none!important}
+.error-text{color:#991b1b;font-weight:600;margin-top:.6rem}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow)}
 a{color:var(--teal-dark)} button,input,select{font:inherit}
 input[type=text],input[type=number]{width:100%;padding:.65rem .8rem;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink)}
@@ -165,4 +166,18 @@ footer{max-width:1180px;margin:0 auto;padding:0 1.5rem 2.5rem;color:var(--muted)
   .grid.two,.grid.two-wide{grid-template-columns:1fr}
   .topbar{flex-wrap:wrap}.price{text-align:left}
 }
+
+
+/* ---------- Report tab (local LLM, validated against the fact sheet) ---------- */
+.report-head{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;justify-content:space-between}
+.report-verdict{font-size:1.05rem;font-weight:800;padding:.4rem .8rem;border-radius:999px}
+.report-verdict.strong_buy,.report-verdict.buy{background:rgba(22,163,74,.15);color:#15803d}
+.report-verdict.hold{background:rgba(245,158,11,.15);color:#92400e}
+.report-verdict.sell{background:rgba(220,38,38,.12);color:#b91c1c}
+.report-section{white-space:pre-wrap;line-height:1.55}
+.report-stream{background:#0f172a;color:#e2e8f0;border-radius:.6rem;padding:1rem;white-space:pre-wrap;word-break:break-word;max-height:22rem;overflow:auto;font-size:.88rem}
+.report-actions{display:flex;gap:.6rem;flex-wrap:wrap;margin-top:1rem}
+.report-errors{margin-top:1rem;border:1px solid rgba(220,38,38,.4);background:rgba(220,38,38,.06);border-radius:.6rem;padding:.8rem 1rem}
+.report-errors li{margin:.25rem 0}
+.report-meta{font-size:.82rem;color:var(--muted)}
 
