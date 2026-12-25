@@ -24,7 +24,7 @@ import { generateReport } from "../llm/generate-report.js";
 import { makeStreamingTransport } from "../llm/client.js";
 import { parsePartialReport } from "../llm/partial-report.js";
 import { PROSE_SECTIONS } from "../llm/report-schema.js";
-import { getReport, setReport } from "../sources/report-cache.js";
+import { getReportEntry, setReport } from "../sources/report-cache.js";
 
 // Price quotes load in batches of this many concurrent calls, matched to
 // the shared price gate in price-source.js (max 3 network loads at once,
@@ -231,6 +231,11 @@ async function loadTicker(rawTicker) {
   const ticker = String(rawTicker ?? "").trim().toUpperCase();
   if (!ticker) { showBanner("Enter a ticker first — for example AAPL.", ""); return; }
   state.ticker = ticker; state.peersLoadedFor = null;
+  // Switching stocks is the only thing that resets the Report tab: stop
+  // any generation for the old ticker and forget its rendered view.
+  reportAbort?.abort();
+  reportRequestToken += 1;
+  reportView = null;
   setAnalysisVisible(true);
   showBanner("");
   $("loadBtn").disabled = true; $("loadBtn").textContent = "Loading…";
@@ -548,6 +553,11 @@ function runValuation() {
 // validates the reply against the sheet and retries exactly once.
 let reportAbort = null;
 let reportRequestToken = 0;
+// The report currently on screen: { ticker, fingerprint, phase } where
+// phase is loading | empty | streaming | ready | error | unavailable.
+// Tab switches never clear it — only loading a different stock does —
+// so renderReport() can leave an in-progress or finished report alone.
+let reportView = null;
 
 function defaultDcfInputs() {
   if (!state.computed) return null;
@@ -645,7 +655,18 @@ function tokenCount(usage, ...keys) {
   return null;
 }
 
-function reportHtml(report, factSheet, { cached = false, model = "", baseUrl = "", attempts = null, latencyMs = null, usage = null, generatedAt = null } = {}) {
+function formatAge(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "—";
+  if (ms < 60 * 1000) return "just now";
+  return `${Math.round(ms / (60 * 1000))} min ago`;
+}
+
+function formatRemaining(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return "expired";
+  return `${Math.max(1, Math.round(ms / (60 * 1000)))} min`;
+}
+
+function reportHtml(report, factSheet, { cached = false, model = "", baseUrl = "", attempts = null, latencyMs = null, usage = null, generatedAt = null, expiresAt = null } = {}) {
   const paths = factSheetPaths(factSheet);
   const unitFor = (metric) => {
     const key = String(metric ?? "").startsWith("metrics.") ? String(metric).split(".")[1] : null;
@@ -682,7 +703,7 @@ function reportHtml(report, factSheet, { cached = false, model = "", baseUrl = "
     ["Total tokens", totalTokens === null ? "—" : formatNumber(totalTokens)],
     ["Model", escapeHtml(model || (cached ? "local model (cached)" : "local model"))],
     ["Endpoint", escapeHtml(baseUrl || "—")],
-    ["Source", cached ? "Cached (14-day)" : "Fresh generation"],
+    ["Source", cached ? "Cached (1 hour)" : "Fresh generation"],
     ["Generated", generatedAt ? escapeHtml(new Date(generatedAt).toLocaleString()) : (cached ? "Earlier — cached copy" : "—")],
     ["Fact-sheet fingerprint", escapeHtml(factSheet.fingerprint)],
   ];
@@ -692,7 +713,7 @@ function reportHtml(report, factSheet, { cached = false, model = "", baseUrl = "
         <span class="report-verdict ${escapeHtml(report.verdict)}">${escapeHtml(VERDICT_LABELS[report.verdict] ?? report.verdict)}</span>
       </div>
       ${confidencePct === null ? "" : `<div class="confidence-bar" role="img" aria-label="Confidence ${formatPct(confidencePct)}"><span class="confidence-fill ${escapeHtml(report.verdict)}" style="width:${Math.min(100, Math.max(0, confidencePct))}%"></span></div>
-      <p class="report-meta">Confidence ${formatPct(confidencePct)} · every number validated against the deterministic fact sheet${cached ? " · cached for this fact-sheet fingerprint" : ""}</p>`}
+      <p class="report-meta">Confidence ${formatPct(confidencePct)} · every number validated against the deterministic fact sheet${cached && generatedAt && expiresAt ? ` · retained for 1 hour — generated ${formatAge(Date.now() - new Date(generatedAt).getTime())} · regenerates in ${formatRemaining(new Date(expiresAt).getTime() - Date.now())}` : cached ? " · cached for this fact-sheet fingerprint" : ""}</p>`}
       <dl class="report-metrics">${metrics.map(([label, value]) => `<div class="report-metric"><dt>${escapeHtml(label)}</dt><dd>${value}</dd></div>`).join("")}</dl>
       <div class="report-actions"><button class="btn primary" type="button" data-report-action="regenerate">↻ Regenerate</button></div>
     </div>
@@ -736,23 +757,38 @@ async function renderReport() {
   const panel = $("panel-report");
   if (!panel) return;
   if (!state.ticker) {
+    reportView = null;
     panel.innerHTML = `<div class="card panel-card"><h3>Report</h3><p class="muted">Load a ticker to generate a research report.</p></div>`;
     return;
   }
   const factSheet = buildReportFactSheet();
   if (!factSheet) {
+    if (reportView?.ticker === state.ticker && reportView.phase === "unavailable") return;
+    reportView = { ticker: state.ticker, fingerprint: null, phase: "unavailable" };
     panel.innerHTML = `<div class="card panel-card"><h3>Research report</h3><p class="muted">A report needs SEC fundamentals and prices for ${escapeHtml(state.ticker)}. Price-only tickers (ETFs with no CIK) have no fact sheet to generate from.</p></div>`;
     return;
   }
+  // Switching tabs must not lose the report: if this ticker + fingerprint
+  // already has a rendered view — cache check in flight, streaming, or
+  // finished — leave the panel exactly as it is. Only a different stock
+  // (loadTicker clears reportView) or a new fact sheet re-renders.
+  if (reportView?.ticker === state.ticker && reportView.fingerprint === factSheet.fingerprint) return;
+  reportView = { ticker: state.ticker, fingerprint: factSheet.fingerprint, phase: "loading" };
   panel.innerHTML = `<div class="card panel-card"><h3>Research report <span>${escapeHtml(state.ticker)}</span></h3>
-    <p class="muted">Checking the 14-day cache for fact-sheet fingerprint <code>${escapeHtml(factSheet.fingerprint)}</code>…</p></div>`;
-  const cached = await getReport(state.ticker, factSheet.fingerprint);
-  if (!state.ticker || buildReportFactSheet()?.fingerprint !== factSheet.fingerprint) return; // a newer load superseded this one
-  if (cached) {
-    panel.innerHTML = reportHtml(cached, factSheet, { cached: true });
+    <p class="muted">Checking the 1-hour cache for fact-sheet fingerprint <code>${escapeHtml(factSheet.fingerprint)}</code>…</p></div>`;
+  const found = await getReportEntry(state.ticker, factSheet.fingerprint);
+  if (reportView?.phase !== "loading" || reportView.ticker !== state.ticker || reportView.fingerprint !== factSheet.fingerprint) return; // a newer load superseded this one
+  if (found) {
+    reportView = { ticker: state.ticker, fingerprint: factSheet.fingerprint, phase: "ready" };
+    panel.innerHTML = reportHtml(found.report, factSheet, {
+      cached: true,
+      generatedAt: Number.isFinite(found.storedAt) ? new Date(found.storedAt).toISOString() : null,
+      expiresAt: Number.isFinite(found.expiresAt) ? new Date(found.expiresAt).toISOString() : null,
+    });
     bindReportPanel(panel, factSheet);
     return;
   }
+  reportView = { ticker: state.ticker, fingerprint: factSheet.fingerprint, phase: "empty" };
   panel.innerHTML = `<div class="card panel-card"><h3>Research report <span>${escapeHtml(state.ticker)}</span></h3>
     <p class="muted">No cached report for this fact sheet. Generate one with your local model — every number is validated against the fact sheet, and a fabricated number triggers exactly one retry.</p>
     <div class="report-actions"><button class="btn primary" type="button" data-report-action="generate">Generate report</button></div></div>`;
@@ -760,27 +796,35 @@ async function renderReport() {
 }
 
 function showGenerateAgain(panel, factSheet, messageHtml) {
+  reportView = { ticker: state.ticker, fingerprint: factSheet.fingerprint, phase: "empty" };
   panel.innerHTML = `<div class="card panel-card"><h3>Research report</h3>${messageHtml}
     <div class="report-actions"><button class="btn primary" type="button" data-report-action="generate">Generate report</button></div></div>`;
   panel.querySelector("[data-report-action='generate']")?.addEventListener("click", () => generateReportForTicker(factSheet));
 }
 
 async function generateReportForTicker(factSheet) {
+  // A generation already streaming for this fact sheet keeps running —
+  // starting a second one would abort it and wipe the preview.
+  if (reportView?.phase === "streaming" && reportView.ticker === state.ticker && reportView.fingerprint === factSheet.fingerprint) return;
+  const tickerAtStart = state.ticker;
   const panel = $("panel-report");
   const settings = await getSettings();
+  if (state.ticker !== tickerAtStart) return; // switched stocks while reading settings
   if (!settings.model) {
     panel.innerHTML = `<div class="card panel-card"><h3>Research report</h3>
       <p class="warning">No local model is configured. Open <b>Settings</b>, set a model name (and endpoint if it is not the Ollama default) and make sure the server is running.</p>
-      <div class="report-actions"><button class="btn" type="button" id="reportOpenSettings">Open Settings</button></div></div>`;
+      <div class="report-actions"><button class="btn" type="button" id="reportOpenSettings">Open Settings</button><button class="btn primary" type="button" data-report-action="generate">Try again</button></div></div>`;
     $("reportOpenSettings")?.addEventListener("click", () => {
       if (typeof chrome !== "undefined" && chrome?.runtime?.openOptionsPage) chrome.runtime.openOptionsPage();
       else window.open("options.html", "_blank");
     });
+    panel.querySelector("[data-report-action='generate']")?.addEventListener("click", () => generateReportForTicker(factSheet));
     return;
   }
   const token = ++reportRequestToken;
   reportAbort?.abort();
   reportAbort = new AbortController();
+  reportView = { ticker: state.ticker, fingerprint: factSheet.fingerprint, phase: "streaming" };
   panel.innerHTML = `<div class="card panel-card"><h3>Research report <span>${escapeHtml(state.ticker)}</span></h3>
     <div class="report-preview" id="reportPreview"></div>
     <h4 class="report-log-title">Raw model stream (JSON)</h4>
@@ -836,6 +880,7 @@ async function generateReportForTicker(factSheet) {
     return;
   }
   if (!result.ok) {
+    reportView = { ticker: state.ticker, fingerprint: factSheet.fingerprint, phase: "error" };
     panel.innerHTML = `<div class="card panel-card"><h3>Research report</h3>
       <p class="warning">The model did not produce a valid report after ${result.attempts} attempt${result.attempts === 1 ? "" : "s"}${latencyMs !== null ? ` (took ${formatLatency(latencyMs)})` : ""}. Nothing was shown or cached.</p>
       <div class="report-errors"><strong>Validation errors</strong><ul>${(result.errors ?? []).map((e) => `<li>${escapeHtml(e)}</li>`).join("")}</ul></div>
@@ -844,6 +889,7 @@ async function generateReportForTicker(factSheet) {
     return;
   }
   await setReport(state.ticker, factSheet.fingerprint, result.report);
+  reportView = { ticker: state.ticker, fingerprint: factSheet.fingerprint, phase: "ready" };
   panel.innerHTML = reportHtml(result.report, factSheet, {
     model: settings.model,
     baseUrl: settings.baseUrl,

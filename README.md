@@ -91,8 +91,9 @@ that the sentence around it is true.
   schema and field lengths, citation values must equal the fact-sheet values, and every
   number in the prose must trace back to a fact-sheet value (years and `50-day`/`200-day`
   period labels excepted). A failed report gets exactly one retry; a second failure is
-  shown as unavailable, never partially rendered. Reports are cached for 14 days under
-  `el:rep:<TICKER>:<fingerprint>`. Prompts are quoted verbatim in
+  shown as unavailable, never partially rendered. Reports are retained for one hour under
+  `el:rep:<TICKER>:<fingerprint>`, so researching the same stock again within the hour
+  reuses the validated report instead of calling the model again. Prompts are quoted verbatim in
   [docs/prompts.md](docs/prompts.md).
 - **Price-only tickers** — symbols absent from the SEC `company_tickers.json` list (ETFs such as
   SPYM, QQQ, VOO, VTI) are treated as `priceOnly` (`cik: null`) instead of "not found": prices are
@@ -152,7 +153,7 @@ that the sentence around it is true.
 - Settings (benchmark, demo toggle, local-model URL/model/temperature) all live in
   `chrome.storage.sync` under the single `el:settings` key; holdings and the watchlist
   live in `chrome.storage.local` (`el:portfolio`, `el:watchlist`). Generated reports
-  live in the same `el:` cache for 14 days, keyed by ticker + fact-sheet fingerprint,
+  live in the same `el:` cache for one hour, keyed by ticker + fact-sheet fingerprint,
   and filing-alert state under `el:alerts:<ticker>`. Captured article text for a scan is
   held only in `chrome.storage.session` (`el:scan`) and never written to disk.
 
@@ -174,7 +175,9 @@ performs one-shot article extraction via `chrome.scripting` only when the user c
 ### Assignment 2 — local LLM
 
 - **Report tab** — validated, citation-backed research reports from a local model over a
-  deterministic fact sheet; number-tracing, one retry, 14-day fingerprint cache
+  deterministic fact sheet; number-tracing, one retry, one-hour fingerprint cache. The
+  rendered report (including the live preview while streaming) survives tab switches;
+  only loading a different stock resets it
   (`src/llm/`, `src/lib/fact-sheet.js`, `src/lib/number-trace.js`).
 - **Article scan** — popup-triggered extraction of companies from the active tab, with
   verbatim evidence quotes validated against the captured text.

@@ -7,6 +7,19 @@ const read = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)),
 const html = read("../src/ui/dashboard.html");
 const js = read("../src/ui/dashboard.js");
 
+test("report survives tab switches; only loading another stock resets it", () => {
+  const renderReport = js.slice(js.indexOf("async function renderReport()"), js.indexOf("function showGenerateAgain"));
+  // Re-clicking the Report tab must not wipe a streaming/finished view.
+  assert.match(renderReport, /if \(reportView\?\.ticker === state\.ticker && reportView\.fingerprint === factSheet\.fingerprint\) return;/);
+  assert.match(renderReport, /getReportEntry\(state\.ticker, factSheet\.fingerprint\)/);
+  assert.match(renderReport, /1-hour cache/);
+  const loadTicker = js.slice(js.indexOf("async function loadTicker("), js.indexOf("function lastCloseChange()"));
+  assert.match(loadTicker, /reportAbort\?\.abort\(\)/);
+  assert.match(loadTicker, /reportView = null/);
+  // A second click must not abort a generation already streaming.
+  assert.match(js, /reportView\?\.phase === "streaming"/);
+});
+
 test("portfolio is not a tab", () => {
   assert.equal(html.includes('data-tab="portfolio"'), false);
   assert.equal(html.includes('id="portfolioCount"'), false);
@@ -61,6 +74,8 @@ test("tab bar and panels are hidden until a ticker loads", () => {
   assert.match(html, /<main id="mainPanels" class="hidden">/);
   // Shown as soon as a load is attempted, hidden again on failure / startup.
   assert.match(js, /function setAnalysisVisible\(visible\)/);
-  assert.match(js, /state\.ticker = ticker; state\.peersLoadedFor = null;\s*\n\s*setAnalysisVisible\(true\);/);
+  assert.match(js, /state\.ticker = ticker; state\.peersLoadedFor = null;/);
+  // Loading a ticker shows the tabs — and resets the Report tab (above).
+  assert.match(js, /reportView = null;\s*\n\s*setAnalysisVisible\(true\);/);
   assert.equal((js.match(/setAnalysisVisible\(false\)/g) ?? []).length, 2, "init + load failure");
 });

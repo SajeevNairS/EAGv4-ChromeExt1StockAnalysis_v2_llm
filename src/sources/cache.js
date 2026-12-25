@@ -27,7 +27,10 @@ function storageFor(deps) {
   return memoryStorage;
 }
 
-export async function getCached(key, deps = {}) {
+// The raw entry ({ value, expiresAt, storedAt }) or null when absent or
+// expired. Callers that need the age/expiry of a cached value use this;
+// getCached() is the value-only convenience wrapper.
+export async function getCachedEntry(key, deps = {}) {
   try {
     const storage = storageFor(deps);
     const result = await storage.get(key);
@@ -37,8 +40,13 @@ export async function getCached(key, deps = {}) {
       await storage.remove(key).catch(() => {});
       return null;
     }
-    return entry.value;
+    return entry;
   } catch { return null; }
+}
+
+export async function getCached(key, deps = {}) {
+  const entry = await getCachedEntry(key, deps);
+  return entry ? entry.value : null;
 }
 
 async function elKeys(storage) {
