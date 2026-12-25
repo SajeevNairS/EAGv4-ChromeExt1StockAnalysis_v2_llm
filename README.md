@@ -219,3 +219,350 @@ performs one-shot article extraction via `chrome.scripting` only when the user c
   longer mine repeatedly or paint nothing until all data arrives.
 - **Layout** — tabs hidden until a ticker loads, and the watchlist rail pinned top-to-bottom
   (flowing inline at ≤ 980 px).
+
+## Product tour — what you see and how to use it
+
+### The idea in one paragraph
+
+Equity Lens is a stock-research workbench that lives entirely in your browser. Type any US
+ticker and it pulls the company's SEC XBRL filings and daily price history, then computes
+fundamentals, returns, seasonality, technicals, a DCF valuation and a peer comparison —
+deterministically, with plain code and no AI. On top of that deterministic core sits one
+AI layer: the **Report** tab asks a **local** language model (your own Ollama / vLLM /
+LM Studio server — no cloud, no API key) to write a research report, but only from a
+*fact sheet* built out of the same numbers the other tabs show, and every figure in the
+report must be traced back to that fact sheet before it is displayed. The design rule
+throughout is honesty over polish: data that is missing is labelled **Unavailable** with
+the reason, never silently shown as zero, and a report that fails validation is never
+shown as if it were real.
+
+### Getting around: the navigation map
+
+There are four surfaces. The **toolbar popup** is the front door; the **dashboard** is
+the workbench; the **Scan** page appears when you analyse an article; **Settings** holds
+the few global choices. Everything below is reached from the dashboard unless stated
+otherwise.
+
+- **Top bar** — the Equity Lens brand, a live/demo badge (**● Live data** or **● Demo
+  data**), and the **⚙ Settings** button.
+- **Search bar** — a ticker input plus **Load analysis**, quick-pick buttons for
+  **AAPL, MSFT, NVDA, SPY, SPYM**, and a short *How it works* note. Loading a ticker is
+  what turns the rest of the page on.
+- **Company header** (appears after a load) — the ticker, company name and metadata, the
+  latest price and its change, and summary chips.
+- **Tab row** (also appears after a load) — five tabs: **Fundamentals, Returns,
+  Valuation, Peers, Report**. Only one is visible at a time; switching tabs never
+  disturbs a streaming or finished Report.
+- **Portfolio panel** — always visible, directly under the search bar, independent of
+  which ticker is loaded.
+- **Right rail** — the **Watchlists** and **Market movers** panels, pinned from just
+  under the top bar to the bottom of the window and scrolling independently of the
+  main page. On narrow windows (≤ 980 px) the rail flows inline below the content
+  instead.
+- **Empty state** — on first open, before any ticker is loaded, the page shows a short
+  three-step explainer (*Fundamentals → Returns → Valuation*) instead of empty tabs.
+
+A load that fails (unknown symbol, no prices from either source) shows a banner and
+hides the tab row again, so you are never left staring at a half-built page.
+
+### Tab 1 — Fundamentals: what the business earned and how healthy it is
+
+**Purpose.** The starting point for any stock: the latest fiscal year's headline numbers
+from SEC XBRL, plus two quick judgement aids (a health score and a technical snapshot).
+
+**What you see, top to bottom.**
+
+- A **KPI card grid** for the latest fiscal year: revenue, revenue growth (YoY), net
+  income, net margin, operating margin, diluted EPS, free cash flow, net debt and
+  debt/equity. Each card names the XBRL tag it came from; a card with no usable tag
+  reads **Unavailable** and says what was tried instead of showing a blank.
+- **Revenue & net income** — a line chart across fiscal years. Hover any point for the
+  exact figure.
+- **Health score** — a score out of 6, broken into the six stated criteria, each shown
+  as ✓ Pass or ✗ Fail with its threshold and the actual value. The criteria are printed
+  on the card, so the score is checkable rather than a black box.
+- A **growth-vs-valuation chip** next to the health score: it compares the price CAGR
+  with the EPS CAGR using a 10-percentage-point threshold and labels the result
+  *undervalued*, *fairly valued*, *overvalued* or *catching up*, with the rule and the
+  two numbers stated in full.
+- **Technical snapshot** — RSI (14) with overbought (≥ 70) / oversold (≤ 30) zones,
+  price vs MA50 and MA200 (above/below, with the distance), the 52-week range and
+  where the last close sits inside it, and a plain-language **Momentum** label
+  (strong / constructive / neutral / weak / oversold) with the reasons that fired.
+
+**How to use it.** Load a ticker, read the KPI grid for scale, then the health score
+for financial quality and the growth-vs-valuation chip for whether the price has run
+ahead of earnings. **Price-only tickers** (ETFs such as SPYM, QQQ, VOO, VTI — no CIK in
+the SEC list) show an explanation instead of SEC cards, plus the technical snapshot
+and a hoverable price-history chart; the DCF is unavailable for them because there is
+nothing to seed it from.
+
+### Tab 2 — Returns: how the price has actually moved
+
+**Purpose.** Everything price history can honestly say: long-run returns, seasonality
+and the biggest single-day moves. No forecasts — this tab only describes the past.
+
+**What you see, top to bottom.**
+
+- **Return cards** — the 1-year, 3-year and 5-year returns (trailing 252 / 756 / 1,260
+  trading days) and the return since the first available bar, each with the bar count
+  it needs. Short histories show **Unavailable** with the requirement stated.
+- **Price history** — a full-history chart with a crosshair tooltip: hover to read the
+  exact date and close.
+- **Yearly returns** — a bar chart of each calendar year's total return.
+- **Monthly returns heatmap** — rows are years, columns are months, each cell the
+  return from the first to the last trading day of that month, coloured green/red by
+  magnitude (capped at ±25%). The legend states the colour is decorative: the number
+  always matters more.
+- **Month-of-year averages** — the average return for each calendar month pooled across
+  all years, with the sample size, plus a seasonality caution. Read this as
+  "what has happened on average", not a prediction.
+- **Quarter averages & ranking** — quarters ranked by average daily return.
+- **Biggest daily moves** — the five largest single-day percentage moves, with dates.
+
+**How to use it.** Check the 1/3/5-year cards for the long-run picture, then the
+heatmap for droughts and blow-up years, and the biggest-moves table for how violent the
+stock can be on a single day. If prices fail to load, the tab says so and the other
+tabs keep working.
+
+### Tab 3 — Valuation: a two-stage DCF you can stress-test
+
+**Purpose.** Turn the company's free cash flow into a fair value per share, then let you
+poke every assumption and watch the answer move.
+
+**What you see.**
+
+- **Inputs, seeded from the latest fiscal year.** Base free cash flow ($B), shares
+  outstanding (B), net debt ($B), growth for years 1–5 (%), growth for years 6–10 (%,
+  faded linearly from the first), terminal growth (%) and discount rate (%). Money
+  inputs are in billions, rates in percent — edit anything.
+- **Result cards** — fair value per share (vs the current price), enterprise value
+  (explicit-period present value + terminal present value), margin of safety and the
+  year-10 terminal value.
+- **Scenarios** — bear, base and bull, where bear/bull shift growth by ∓3 points and
+  the discount rate by ±2 points. Each row shows fair value, enterprise value, margin
+  of safety and a signal.
+- **Sensitivity grid** — fair value per share for growth (columns) against discount
+  rate (rows), ±4 points around your base case. Your base case cell is highlighted;
+  green means fair value ≥ 1.2× price, red means ≤ 0.8×.
+- **Projection schedule** — year by year: growth, free cash flow and present value,
+  with the fade and Gordon terminal value stated in the caption.
+
+**How to use it.** The defaults come from the filings, so start by reading the base
+case, then stress the two assumptions that matter most — growth and discount rate —
+and see how much the fair value moves in the grid. Every change recalculates instantly,
+and impossible combinations (for example a discount rate at or below terminal growth)
+are refused with a plain-language reason instead of producing a nonsense number.
+Price-only tickers get an explanation and no DCF.
+
+### Tab 4 — Peers: compared with hand-picked real competitors
+
+**Purpose.** Put the stock next to the companies it actually competes with — chosen by
+a human, not by an industry code. Industry classifications miss real competition (a
+phone maker competes with chip and cloud companies), so peer sets are explicit,
+inspectable sets in `data/peers.json`.
+
+**What you see.** A table of the loaded company against its curated peers (for example
+AAPL vs MSFT, GOOGL, AMZN, NVDA), with revenue growth, net margin, operating margin
+and P/E (latest price ÷ latest diluted EPS), plus the median across the table for each
+column. A peer with no fundamentals shows as missing rather than estimated, and a
+ticker with no curated set yet says so and points at `data/peers.json`.
+
+**How to use it.** Use the growth and margin columns to see whether the company leads
+or trails its real rivals, and the P/E column to see what the market charges relative
+to that group. If a peer set looks wrong for your purpose, it is a data file you can
+edit — the comparison is only as good as the set.
+
+### Tab 5 — Report: a validated research report from your local model
+
+**Purpose.** A written, cited research report generated by *your* local LLM — and only
+trusted after a strict validation pass. This is the one tab that uses AI, and the
+strictest about what it will show.
+
+**How it works, step by step.**
+
+1. When you open the tab, Equity Lens builds a deterministic **fact sheet** from the
+   same SEC/Stooq data as the other tabs and fingerprints it. The tab checks the
+   **14-day history** for that fingerprint and shows the latest retained analysis
+   (with its age and time left) if one exists.
+2. **Generate** (or **↻ Regenerate** on a finished report) always asks the local model
+   first. While it streams, a **live preview** fills in section by section above the
+   raw JSON stream log — only complete fields are shown, never half-streamed guesses —
+   with a status line (attempt, characters received, elapsed time) and a **Cancel**
+   button.
+3. When the stream finishes, the reply is validated: it must match the report schema,
+   every citation's value must equal the fact-sheet value for that key, and **every
+   number in the prose must trace back to a fact-sheet value** (years and `50-day` /
+   `200-day` labels excepted). A failed reply gets exactly one retry with the errors
+   listed; a second failure shows an unavailable state, never a partial report.
+4. If the model is unreachable or returns no valid report, the tab falls back to the
+   latest retained report with a warning banner. If there is no retained report, it
+   says the model is unreachable and offers **Open Settings** / **Try again**.
+
+**What a finished report looks like.** An **At a glance** metrics grid first — verdict,
+confidence bar, citations validated, attempts, generation time, prompt / completion /
+total tokens, model, endpoint, source (live or retained), generated time and the
+fact-sheet fingerprint — then the eight sections:
+
+| Section | What it covers |
+|---|---|
+| Executive summary | The one-paragraph takeaway |
+| Investment thesis | The case for / against, in the model's words |
+| Financial performance | Revenue, margins and EPS from the fact sheet |
+| Balance sheet & cash flow | Debt, cash and free cash flow |
+| Valuation | The DCF fair value, scenarios and margin of safety |
+| Ownership & returns | Returns and technical position context |
+| Technical position | RSI, moving averages and 52-week range |
+| Risks | What could go wrong, grounded in the fact sheet |
+
+…followed by the **verdict** (strong buy / buy / hold / caution / avoid) and its
+confidence, and the **citations** list. Cached reports show `—` for token counts and
+latency: only the report itself is stored, not the telemetry.
+
+**How to use it.** Load a stock, open **Report**, and press **Generate**. On a local
+30B model this takes roughly 30–60 seconds; watch the preview fill in, then read the
+verdict and At a glance grid first and the sections second. Switch to another tab
+mid-stream and back — the preview and log are exactly where you left them; only
+loading a *different* stock resets the tab. Regenerate after a new filing lands to get
+a fresh take on the new fact sheet. Price-only tickers have no fact sheet, so the tab
+explains why no report can be made for them.
+
+### The always-on panels: Portfolio, Watchlist and Market movers
+
+These three panels do not depend on the loaded ticker. They are always on screen and
+keep working while you research other stocks.
+
+**Portfolio** (under the search bar). Your holdings, stored only in this browser
+(`chrome.storage.local`) and never sent anywhere. The top cards show **market value**,
+**cost basis**, **total gain** (%) and the **benchmark's** latest close (default SPY,
+configurable in Settings). Below them is the holdings table — ticker, shares, cost per
+share, latest price, market value and gain, with **Edit** / **Remove** per row. The
+**Add / update a holding** form takes a ticker, share count and cost basis; saving a
+ticker you already hold updates it instead of duplicating it. **↻ Refresh prices**
+re-prices holdings one at a time as each quote lands, and **📥 Import CSV** bulk-loads
+holdings in `ticker,shares,cost_basis` format (a **CSV template** button downloads the
+shape; bad rows are skipped and reported, valid rows are kept). Holdings are entered
+by hand on purpose: the logged-in Yahoo Finance portfolio is private and is
+deliberately not scraped.
+
+**Watchlists** (right rail). One or more saved lists of tickers to keep an eye on,
+added by hand with the **Add** box or in bulk with **📥 Import CSV** (again with a
+template download). **↻ Refresh** re-prices the list, the **Show less / Show more**
+toggle collapses it, and the count label shows how many tickers are tracked. Rows
+paint instantly with just the ticker, then fill in quotes progressively as batched
+fetches settle — each row shows a 7-day sparkline and the $/% change versus the
+previous close. **Clicking a row loads that ticker** in the main analysis area.
+
+**Market movers** (below the watchlists). The **Top 5 gainers, Top 5 losers and
+Top 5 most active** names from a curated universe of 42 liquid US stocks and ETFs,
+ranked by latest close versus the previous close (volume for most active). Quotes
+arrive in batches and the lists re-rank as each one settles. **↻ Refresh** bypasses
+the price cache for a true re-check, and every row is clickable to load that stock.
+
+### The toolbar popup: the front door
+
+Clicking the Equity Lens toolbar icon opens a compact popup:
+
+- **Ticker search + Analyze** (with the same quick-pick buttons) — opens the dashboard
+  with that stock loaded.
+- **Portfolio line** — a one-line summary of your holdings' value.
+- **Filing alerts** — appears only when there is something new: fresh **8-K, 10-Q or
+  10-K** filings in the last 90 days for tickers in your portfolio, with a count badge
+  and a link to each filing on SEC EDGAR. The newest filing seen per ticker is
+  remembered, so the same filing is not reported again on the next open.
+- **🔍 Scan this article** — analyses the page you are currently reading (see below).
+- **Open full dashboard** and **Settings** buttons.
+
+### Article scan: companies named in the page you are reading
+
+**Scan this article** is the popup's AI feature. The service worker injects a one-shot
+text extractor into the active tab — there is no persistent content script — captures
+the article's readable text (held only in session storage, never written to disk) and
+asks your local model which companies it names. The **Scan** page lists each company
+with a **sentence quoted verbatim from the article** and a confidence score, and
+clicking a result loads that ticker in the dashboard. Every quote is checked against
+the captured text (whitespace-normalised): an invented quote fails validation and is
+never shown, and a bad reply gets exactly one retry. If the model is unreachable, the
+page says so and nothing is generated.
+
+### Settings: the few global choices
+
+Open via the popup or the **⚙ Settings** button on the dashboard.
+
+- **Benchmark ticker** — the reference shown next to your portfolio (default **SPY**).
+- **Demo mode** — switch to bundled sample fixtures (AAPL and SPY only) instead of the
+  network. The dashboard shows a **● Demo data** badge. The Report tab still calls your
+  local model, but from the demo fact sheet; peers without fixtures are shown as
+  missing, and the watchlist, portfolio and movers only price fixture tickers.
+- **Local model** — the chat-completions URL, model name and temperature (default 0,
+  so validated replies are deterministic). **Leave the model empty to disable fresh
+  report generation and article scans**; a retained report from the 14-day history is
+  still shown. **Test connection** checks the endpoint before you save.
+- **Local cache** — shows how much is cached (prices 6 h, SEC submissions 12 h,
+  ticker/concept data 24 h, 500-entry cap) with a **Clear cached data** button.
+
+All of these live in a single `chrome.storage.sync` key, `el:settings`. There is no
+API-key field — local servers do not need one.
+
+### Privacy and honesty guarantees
+
+- **No cloud AI, no API key, no tracking.** Reports and scans go only to the local
+  endpoint you configured; article text is sent only to that address.
+- **Your holdings never leave the device** and are entered by hand — no cookies or
+  credentials are ever read.
+- **Missing data is never faked.** Unavailable metrics say so, with the reason and
+  the tags tried; peers and movers show as missing rather than estimated.
+- **AI output is gated, not trusted.** A report or scan appears only after schema,
+  citation and number-trace validation passes (with exactly one retry); a second
+  failure is shown as unavailable.
+- **Education only — not investment advice.** Data is cached locally and can be
+  cleared in Settings.
+
+### Suggested demo-video script (about 3–4 minutes)
+
+Record at 1280 px or wider so the right rail stays pinned. Pre-flight: local vLLM
+running (`http://localhost:8000/v1`, model `muse-glimmer-1.5-30b`, temperature 0),
+**Test connection** green in Settings, live (non-demo) mode, and a clean `AAPL` load
+so caches are warm. Narration cues are in brackets.
+
+1. **Hook (0:00–0:15).** Click the toolbar icon. *"[Equity Lens turns SEC filings and
+   daily prices into a research workbench — plus AI reports from a model that runs
+   only on your machine.]"* Show the popup: search, quick tickers, **Open full
+   dashboard**.
+2. **Load a stock (0:15–0:35).** Type **AAPL**, **Load analysis**. The company header
+   and the five tabs appear. *"[Everything here is computed deterministically from
+   SEC XBRL and Stooq prices — no AI involved yet.]"*
+3. **Fundamentals (0:35–1:05).** Pan over the KPI grid, the revenue/net-income chart,
+   the health score (point at a ✓/✗ criterion), the growth-vs-valuation chip and the
+   technical snapshot (RSI, MA50/200, 52-week range, Momentum label).
+4. **Returns (1:05–1:25).** The 1/3/5-year cards, the yearly bars, then the monthly
+   heatmap — *"[every cell is a real month, first to last trading day]"* — and the
+   biggest daily moves.
+5. **Valuation (1:25–1:55).** Drag the discount rate (or growth) and let the fair
+   value, scenarios and sensitivity grid update live. *"[The model is seeded from the
+   filings, and you can stress every assumption.]"* Try an impossible input
+   (discount rate below terminal growth) to show the refusal message.
+6. **Peers (1:55–2:10).** The curated table, AAPL vs MSFT / GOOGL / AMZN / NVDA, with
+   the medians row. *"[Peers are hand-picked real competitors, not industry codes.]"*
+7. **Report — the centrepiece (2:10–3:20).** Open **Report** and press **Generate**.
+   Let the live preview fill in section by section over the raw JSON log. Mid-stream,
+   switch to **Fundamentals** and back — *"[the preview is exactly where you left it]"*.
+   When it lands, show the **At a glance** grid (verdict, confidence, citations,
+   latency, tokens) and scroll the eight sections and citations. Then stop the vLLM
+   server and press **↻ Regenerate**: the warning banner appears and the retained
+   report is shown instead. Restart the server and regenerate once more to show a
+   fresh report replacing it.
+8. **Portfolio and rails (3:20–3:50).** Add one holding (or import the CSV template),
+   press **↻ Refresh prices**, then add a ticker to the watchlist and click a market
+   mover row. *"[Your portfolio never leaves this device.]"*
+9. **Popup extras (3:50–4:15).** Open the popup to show a filing alert if one exists;
+   then open a news article and click **🔍 Scan this article** — companies with
+   verbatim evidence appear, and clicking one loads it in the dashboard.
+10. **Settings and close (4:15–4:40).** Open **Settings**: benchmark, demo mode (toggle
+    it on to show the **● Demo data** badge and offline fixtures, then off), the local
+    model fields, **Test connection**, and the cache section. Close with the honesty
+    line: *"[Missing data is never faked, and no AI output is shown until it passes
+    validation. For education only — not investment advice.]"*
+
+If a take fails (cold cache, server hiccup), the honest failure states are part of the
+story — show the banner, fix the cause, and continue; do not cut around them.
