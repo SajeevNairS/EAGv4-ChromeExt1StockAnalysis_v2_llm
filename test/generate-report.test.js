@@ -66,6 +66,19 @@ test("transport failure reports the request error without retrying", async () =>
   assert.ok(result.errors.some((e) => e.includes("HTTP 404")));
 });
 
+test("transport usage is forwarded into the result", async () => {
+  const usage = { prompt_tokens: 900, completion_tokens: 600, total_tokens: 1500 };
+  const result = await generateReport({
+    factSheet: sheet,
+    transport: async (_messages, callbacks) => {
+      callbacks?.onUsage?.(usage);
+      return valid();
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.usage, usage);
+});
+
 test("transport may return { text }", async () => {
   const result = await generateReport({ factSheet: sheet, transport: async () => ({ text: valid() }) });
   assert.equal(result.ok, true);

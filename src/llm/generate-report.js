@@ -16,26 +16,31 @@ function asText(result) {
   return "";
 }
 
-export async function generateReport({ factSheet, transport, onDelta, onAttempt, onRetry, signal } = {}) {
-  if (typeof transport !== "function") return { ok: false, errors: ["transport: no transport supplied"], attempts: 0, raw: "" };
+export async function generateReport({ factSheet, transport, onDelta, onAttempt, onRetry, onUsage, signal } = {}) {
+  if (typeof transport !== "function") return { ok: false, errors: ["transport: no transport supplied"], attempts: 0, raw: "", usage: undefined };
   const messages = buildReportMessages(factSheet);
   let attempts = 0;
   let raw = "";
+  let usage;
   const callTransport = async (msgs) => {
     attempts += 1;
     onAttempt?.(attempts);
-    return asText(await transport(msgs, { onDelta, signal }));
+    return asText(await transport(msgs, {
+      onDelta,
+      onUsage: (u) => { usage = u; onUsage?.(u); },
+      signal,
+    }));
   };
   try {
     raw = await callTransport(messages);
   } catch (err) {
     // A request failure is not a validation failure: report it as-is
     // instead of retrying against a dead server.
-    return { ok: false, errors: [`request failed: ${err?.message ?? String(err)}`], attempts, raw };
+    return { ok: false, errors: [`request failed: ${err?.message ?? String(err)}`], attempts, raw, usage };
   }
   const firstErrors = parseAndValidate(raw, factSheet);
   if (firstErrors.length === 0) {
-    return { ok: true, report: JSON.parse(stripFences(raw)), attempts, errors: [], raw };
+    return { ok: true, report: JSON.parse(stripFences(raw)), attempts, errors: [], raw, usage };
   }
   // Exactly one retry, with the validation errors appended.
   const retryMessages = [
@@ -47,13 +52,13 @@ export async function generateReport({ factSheet, transport, onDelta, onAttempt,
   try {
     raw = await callTransport(retryMessages);
   } catch (err) {
-    return { ok: false, errors: [`request failed: ${err?.message ?? String(err)}`], attempts, raw };
+    return { ok: false, errors: [`request failed: ${err?.message ?? String(err)}`], attempts, raw, usage };
   }
   const retryErrors = parseAndValidate(raw, factSheet);
   if (retryErrors.length === 0) {
-    return { ok: true, report: JSON.parse(stripFences(raw)), attempts, errors: [], raw };
+    return { ok: true, report: JSON.parse(stripFences(raw)), attempts, errors: [], raw, usage };
   }
-  return { ok: false, errors: retryErrors, attempts, raw };
+  return { ok: false, errors: retryErrors, attempts, raw, usage };
 }
 
 function parseAndValidate(raw, factSheet) {

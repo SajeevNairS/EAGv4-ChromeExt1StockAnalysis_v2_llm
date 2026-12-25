@@ -52,6 +52,22 @@ test("streams deltas and reports the full text on [DONE]", async () => {
   assert.equal(done.unparsedFrames, 0);
 });
 
+test("usage frames are reported via onUsage and onDone", async () => {
+  const usageFrame = `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 120, completion_tokens: 45, total_tokens: 165 } })}\n\n`;
+  let seenUsage = null;
+  let done = null;
+  await streamChat({
+    messages: [], settings: SETTINGS,
+    fetchFn: async () => sseResponse([frame("Hi"), usageFrame, "data: [DONE]\n"]),
+    onUsage: (u) => { seenUsage = u; },
+    onDone: (info) => { done = info; },
+    onError: () => assert.fail("onError must not fire"),
+  });
+  assert.deepEqual(seenUsage, { prompt_tokens: 120, completion_tokens: 45, total_tokens: 165 });
+  assert.deepEqual(done.usage, { prompt_tokens: 120, completion_tokens: 45, total_tokens: 165 });
+  assert.equal(done.fullText, "Hi");
+});
+
 test("malformed JSON frames are counted, not fatal", async () => {
   let done = null;
   await streamChat({

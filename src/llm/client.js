@@ -15,7 +15,7 @@ function errorMessage(err) {
 // Stream one chat completion. Calls onDelta for each text fragment,
 // onDone once when the stream ends, or onError once on a real failure.
 // Resolves (never throws) in all cases; an aborted request is quiet.
-export async function streamChat({ messages, settings, onDelta, onDone, onError, signal, fetchFn } = {}) {
+export async function streamChat({ messages, settings, onDelta, onDone, onError, onUsage, signal, fetchFn } = {}) {
   const baseUrl = settings?.baseUrl ?? "http://localhost:11434/v1/chat/completions";
   const model = settings?.model ?? "";
   const temperature = Number.isFinite(settings?.temperature) ? settings.temperature : 0;
@@ -57,11 +57,18 @@ export async function streamChat({ messages, settings, onDelta, onDone, onError,
   const decoder = new TextDecoder();
   let fullText = "";
   let unparsedFrames = 0;
+  let usage;
   let doneCalled = false;
+  const noteUsage = (frame) => {
+    if (frame && typeof frame === "object" && frame.usage && typeof frame.usage === "object") {
+      usage = frame.usage;
+      onUsage?.(frame.usage);
+    }
+  };
   const finish = () => {
     if (doneCalled) return;
     doneCalled = true;
-    onDone?.({ fullText, unparsedFrames });
+    onDone?.({ fullText, unparsedFrames, usage });
   };
   try {
     const reader = response.body.getReader();
@@ -74,6 +81,7 @@ export async function streamChat({ messages, settings, onDelta, onDone, onError,
         if (payload === "[DONE]") { finish(); return; }
         let frame;
         try { frame = JSON.parse(payload); } catch { unparsedFrames += 1; continue; }
+        noteUsage(frame);
         const delta = frame?.choices?.[0]?.delta?.content;
         if (typeof delta === "string" && delta !== "") {
           fullText += delta;
@@ -85,6 +93,7 @@ export async function streamChat({ messages, settings, onDelta, onDone, onError,
       if (payload === "[DONE]") { finish(); return; }
       try {
         const frame = JSON.parse(payload);
+        noteUsage(frame);
         const delta = frame?.choices?.[0]?.delta?.content;
         if (typeof delta === "string" && delta !== "") { fullText += delta; onDelta?.(delta); }
       } catch { unparsedFrames += 1; }
@@ -93,6 +102,7 @@ export async function streamChat({ messages, settings, onDelta, onDone, onError,
       if (payload === "[DONE]") { finish(); return; }
       try {
         const frame = JSON.parse(payload);
+        noteUsage(frame);
         const delta = frame?.choices?.[0]?.delta?.content;
         if (typeof delta === "string" && delta !== "") { fullText += delta; onDelta?.(delta); }
       } catch { unparsedFrames += 1; }
@@ -115,6 +125,7 @@ export function makeStreamingTransport({ settings, fetchFn } = {}) {
       fetchFn,
       signal: callbacks.signal,
       onDelta: callbacks.onDelta,
+      onUsage: callbacks.onUsage,
       onDone: ({ fullText }) => resolve(fullText),
       onError: (err) => reject(err),
     });
