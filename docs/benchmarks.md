@@ -45,7 +45,7 @@ one violation. Years (1900–2100) are always allowed, as are period labels such
 ## Reproduce
 
 ```powershell
-node --test test/*.test.js          # 295 tests, all passing
+node --test test/*.test.js          # 309 tests, all passing
 Copy-Item eval/config.example.json eval/config.json   # points at the local vLLM endpoint
 node eval/run-eval.mjs              # rewrites eval/results.md
 ```
