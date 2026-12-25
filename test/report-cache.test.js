@@ -18,8 +18,8 @@ function fakeStorage() {
   };
 }
 
-test("reports round-trip under ticker + fingerprint, TTL is one hour", async () => {
-  assert.equal(REPORT_TTL_MS, 60 * 60 * 1000);
+test("reports round-trip under ticker + fingerprint, TTL is 14 days", async () => {
+  assert.equal(REPORT_TTL_MS, 14 * 24 * 60 * 60 * 1000);
   const storage = fakeStorage();
   const report = buildValidReport();
   await setReport("ACME", "abc123", report, { storage });
@@ -35,8 +35,8 @@ test("getReportEntry returns the report with its retention window", async () => 
   assert.ok(Number.isFinite(found.storedAt));
   assert.equal(found.expiresAt - found.storedAt, REPORT_TTL_MS);
   assert.equal(await getReportEntry("ACME", "missing", { storage }), null);
-  // Past the hour the analysis expires and must be regenerated.
-  await storage.set({ "el:rep:ACME:abc123": { value: report, storedAt: Date.now() - 2 * 60 * 60 * 1000, expiresAt: Date.now() - 60 * 60 * 1000 } });
+  // Past the 14-day history the analysis expires and is no longer shown.
+  await storage.set({ "el:rep:ACME:abc123": { value: report, storedAt: Date.now() - 15 * 24 * 60 * 60 * 1000, expiresAt: Date.now() - 24 * 60 * 60 * 1000 } });
   assert.equal(await getReportEntry("ACME", "abc123", { storage }), null);
   assert.equal(await getReport("ACME", "abc123", { storage }), null);
 });

@@ -658,12 +658,16 @@ function tokenCount(usage, ...keys) {
 function formatAge(ms) {
   if (!Number.isFinite(ms) || ms < 0) return "—";
   if (ms < 60 * 1000) return "just now";
-  return `${Math.round(ms / (60 * 1000))} min ago`;
+  if (ms < 60 * 60 * 1000) return `${Math.round(ms / (60 * 1000))} min ago`;
+  if (ms < 24 * 60 * 60 * 1000) return `${Math.round(ms / (60 * 60 * 1000))} hours ago`;
+  return `${Math.round(ms / (24 * 60 * 60 * 1000))} days ago`;
 }
 
 function formatRemaining(ms) {
   if (!Number.isFinite(ms) || ms <= 0) return "expired";
-  return `${Math.max(1, Math.round(ms / (60 * 1000)))} min`;
+  if (ms < 60 * 60 * 1000) return `${Math.max(1, Math.round(ms / (60 * 1000)))} min`;
+  if (ms < 24 * 60 * 60 * 1000) return `${Math.round(ms / (60 * 60 * 1000))} hours`;
+  return `${Math.round(ms / (24 * 60 * 60 * 1000))} days`;
 }
 
 function reportHtml(report, factSheet, { cached = false, model = "", baseUrl = "", attempts = null, latencyMs = null, usage = null, generatedAt = null, expiresAt = null } = {}) {
@@ -703,7 +707,7 @@ function reportHtml(report, factSheet, { cached = false, model = "", baseUrl = "
     ["Total tokens", totalTokens === null ? "—" : formatNumber(totalTokens)],
     ["Model", escapeHtml(model || (cached ? "local model (cached)" : "local model"))],
     ["Endpoint", escapeHtml(baseUrl || "—")],
-    ["Source", cached ? "Cached (1 hour)" : "Fresh generation"],
+    ["Source", cached ? "Cached (14-day history)" : "Fresh generation"],
     ["Generated", generatedAt ? escapeHtml(new Date(generatedAt).toLocaleString()) : (cached ? "Earlier — cached copy" : "—")],
     ["Fact-sheet fingerprint", escapeHtml(factSheet.fingerprint)],
   ];
@@ -713,7 +717,7 @@ function reportHtml(report, factSheet, { cached = false, model = "", baseUrl = "
         <span class="report-verdict ${escapeHtml(report.verdict)}">${escapeHtml(VERDICT_LABELS[report.verdict] ?? report.verdict)}</span>
       </div>
       ${confidencePct === null ? "" : `<div class="confidence-bar" role="img" aria-label="Confidence ${formatPct(confidencePct)}"><span class="confidence-fill ${escapeHtml(report.verdict)}" style="width:${Math.min(100, Math.max(0, confidencePct))}%"></span></div>
-      <p class="report-meta">Confidence ${formatPct(confidencePct)} · every number validated against the deterministic fact sheet${cached && generatedAt && expiresAt ? ` · retained for 1 hour — generated ${formatAge(Date.now() - new Date(generatedAt).getTime())} · regenerates in ${formatRemaining(new Date(expiresAt).getTime() - Date.now())}` : cached ? " · cached for this fact-sheet fingerprint" : ""}</p>`}
+      <p class="report-meta">Confidence ${formatPct(confidencePct)} · every number validated against the deterministic fact sheet${cached && generatedAt && expiresAt ? ` · retained for 14 days — generated ${formatAge(Date.now() - new Date(generatedAt).getTime())} · leaves the history in ${formatRemaining(new Date(expiresAt).getTime() - Date.now())}` : cached ? " · cached for this fact-sheet fingerprint" : ""}</p>`}
       <dl class="report-metrics">${metrics.map(([label, value]) => `<div class="report-metric"><dt>${escapeHtml(label)}</dt><dd>${value}</dd></div>`).join("")}</dl>
       <div class="report-actions"><button class="btn primary" type="button" data-report-action="regenerate">↻ Regenerate</button></div>
     </div>
@@ -753,6 +757,20 @@ function bindReportPanel(panel, factSheet) {
   });
 }
 
+// The latest retained (historical) report for this fact sheet, with an
+// optional notice above it (e.g. fresh generation failed). The report
+// itself carries the 14-day retention age; Regenerate always re-asks
+// the local model.
+function showRetainedReport(panel, factSheet, found, noticeHtml = "") {
+  reportView = { ticker: state.ticker, fingerprint: factSheet.fingerprint, phase: "ready" };
+  panel.innerHTML = noticeHtml + reportHtml(found.report, factSheet, {
+    cached: true,
+    generatedAt: Number.isFinite(found.storedAt) ? new Date(found.storedAt).toISOString() : null,
+    expiresAt: Number.isFinite(found.expiresAt) ? new Date(found.expiresAt).toISOString() : null,
+  });
+  bindReportPanel(panel, factSheet);
+}
+
 async function renderReport() {
   const panel = $("panel-report");
   if (!panel) return;
@@ -775,19 +793,12 @@ async function renderReport() {
   if (reportView?.ticker === state.ticker && reportView.fingerprint === factSheet.fingerprint) return;
   reportView = { ticker: state.ticker, fingerprint: factSheet.fingerprint, phase: "loading" };
   panel.innerHTML = `<div class="card panel-card"><h3>Research report <span>${escapeHtml(state.ticker)}</span></h3>
-    <p class="muted">Checking the 1-hour cache for fact-sheet fingerprint <code>${escapeHtml(factSheet.fingerprint)}</code>…</p></div>`;
+    <p class="muted">Checking the 14-day history for fact-sheet fingerprint <code>${escapeHtml(factSheet.fingerprint)}</code>…</p></div>`;
   const found = await getReportEntry(state.ticker, factSheet.fingerprint);
   if (reportView?.phase !== "loading" || reportView.ticker !== state.ticker || reportView.fingerprint !== factSheet.fingerprint) return; // a newer load superseded this one
-  if (found) {
-    reportView = { ticker: state.ticker, fingerprint: factSheet.fingerprint, phase: "ready" };
-    panel.innerHTML = reportHtml(found.report, factSheet, {
-      cached: true,
-      generatedAt: Number.isFinite(found.storedAt) ? new Date(found.storedAt).toISOString() : null,
-      expiresAt: Number.isFinite(found.expiresAt) ? new Date(found.expiresAt).toISOString() : null,
-    });
-    bindReportPanel(panel, factSheet);
-    return;
-  }
+  // The tab shows the latest retained analysis; Generate (below, on the
+  // rendered report) always tries the model first and falls back here.
+  if (found) { showRetainedReport(panel, factSheet, found); return; }
   reportView = { ticker: state.ticker, fingerprint: factSheet.fingerprint, phase: "empty" };
   panel.innerHTML = `<div class="card panel-card"><h3>Research report <span>${escapeHtml(state.ticker)}</span></h3>
     <p class="muted">No cached report for this fact sheet. Generate one with your local model — every number is validated against the fact sheet, and a fabricated number triggers exactly one retry.</p>
@@ -811,6 +822,15 @@ async function generateReportForTicker(factSheet) {
   const settings = await getSettings();
   if (state.ticker !== tickerAtStart) return; // switched stocks while reading settings
   if (!settings.model) {
+    // No model to ask: show the latest retained analysis instead of an
+    // empty state, when one exists for this fact sheet.
+    const retained = await getReportEntry(state.ticker, factSheet.fingerprint);
+    if (state.ticker !== tickerAtStart) return;
+    if (retained) {
+      showRetainedReport(panel, factSheet, retained,
+        `<div class="card panel-card"><p class="warning">No local model is configured, so this is the latest retained report. Open <b>Settings</b> and configure a model to generate a fresh one.</p></div>`);
+      return;
+    }
     panel.innerHTML = `<div class="card panel-card"><h3>Research report</h3>
       <p class="warning">No local model is configured. Open <b>Settings</b>, set a model name (and endpoint if it is not the Ollama default) and make sure the server is running.</p>
       <div class="report-actions"><button class="btn" type="button" id="reportOpenSettings">Open Settings</button><button class="btn primary" type="button" data-report-action="generate">Try again</button></div></div>`;
@@ -880,6 +900,17 @@ async function generateReportForTicker(factSheet) {
     return;
   }
   if (!result.ok) {
+    // Unreachable model or no valid report after the retry: fall back to
+    // the latest retained analysis (14-day history) rather than showing
+    // nothing. A successful fresh generation always wins over this.
+    const retained = await getReportEntry(state.ticker, factSheet.fingerprint);
+    if (token !== reportRequestToken) return; // superseded while looking up the history
+    if (retained) {
+      showRetainedReport(panel, factSheet, retained,
+        `<div class="card panel-card"><p class="warning">Fresh generation failed after ${result.attempts} attempt${result.attempts === 1 ? "" : "s"}${latencyMs !== null ? ` (took ${formatLatency(latencyMs)})` : ""} — the local model may be unreachable or returned no valid report. Showing the latest retained report for this fact sheet instead.</p>
+        <div class="report-errors"><strong>Validation errors</strong><ul>${(result.errors ?? []).map((e) => `<li>${escapeHtml(e)}</li>`).join("")}</ul></div></div>`);
+      return;
+    }
     reportView = { ticker: state.ticker, fingerprint: factSheet.fingerprint, phase: "error" };
     panel.innerHTML = `<div class="card panel-card"><h3>Research report</h3>
       <p class="warning">The model did not produce a valid report after ${result.attempts} attempt${result.attempts === 1 ? "" : "s"}${latencyMs !== null ? ` (took ${formatLatency(latencyMs)})` : ""}. Nothing was shown or cached.</p>

@@ -12,7 +12,13 @@ test("report survives tab switches; only loading another stock resets it", () =>
   // Re-clicking the Report tab must not wipe a streaming/finished view.
   assert.match(renderReport, /if \(reportView\?\.ticker === state\.ticker && reportView\.fingerprint === factSheet\.fingerprint\) return;/);
   assert.match(renderReport, /getReportEntry\(state\.ticker, factSheet\.fingerprint\)/);
-  assert.match(renderReport, /1-hour cache/);
+  assert.match(renderReport, /14-day history/);
+  assert.match(renderReport, /showRetainedReport\(panel, factSheet, found\)/);
+  // Generate always tries the model first; on failure it falls back to the
+  // latest retained report instead of showing nothing.
+  const generate = js.slice(js.indexOf("async function generateReportForTicker("), js.indexOf("// ---------- Peers tab"));
+  assert.match(generate, /const retained = await getReportEntry\(state\.ticker, factSheet\.fingerprint\);/);
+  assert.match(generate, /Showing the latest retained report for this fact sheet instead/);
   const loadTicker = js.slice(js.indexOf("async function loadTicker("), js.indexOf("function lastCloseChange()"));
   assert.match(loadTicker, /reportAbort\?\.abort\(\)/);
   assert.match(loadTicker, /reportView = null/);
