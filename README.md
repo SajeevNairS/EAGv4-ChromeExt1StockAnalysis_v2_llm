@@ -521,7 +521,7 @@ API-key field — local servers do not need one.
 ### Suggested demo-video script (about 3–4 minutes)
 
 Record at 1280 px or wider so the right rail stays pinned. Pre-flight: local vLLM
-running (`http://localhost:8000/v1`, model `muse-glimmer-1.5-30b`, temperature 0),
+running (`http://localhost:8000/v1`, model `muse-glimmer-1.5-30b`, temperature 1),
 **Test connection** green in Settings, live (non-demo) mode, and a clean `AAPL` load
 so caches are warm. Narration cues are in brackets.
 
